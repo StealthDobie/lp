@@ -107,6 +107,7 @@ export type FeeClaimOperation = {
   serialized: Uint8Array;
   signature: string;
   blockhash: string;
+  blockhashContextSlot: number;
   lastValidBlockHeight: number;
 };
 
@@ -426,8 +427,9 @@ export async function buildFeeClaimOperation(
     tokenAProgram: fees.tokenAProgram,
     tokenBProgram: fees.tokenBProgram,
   });
-  const { blockhash, lastValidBlockHeight } =
-    await fees.connection.getLatestBlockhash("confirmed");
+  const { context, value: latestBlockhash } =
+    await fees.connection.getLatestBlockhashAndContext("confirmed");
+  const { blockhash, lastValidBlockHeight } = latestBlockhash;
   const message = new TransactionMessage({
     payerKey: ownerSigner.publicKey,
     recentBlockhash: blockhash,
@@ -453,6 +455,7 @@ export async function buildFeeClaimOperation(
     serialized,
     signature: bs58.encode(signatureBytes),
     blockhash,
+    blockhashContextSlot: context.slot,
     lastValidBlockHeight,
   };
 }
@@ -460,15 +463,41 @@ export async function buildFeeClaimOperation(
 export async function simulateFeeClaimOperation(
   operation: FeeClaimOperation,
 ): Promise<SimulatedTransactionResponse> {
-  const response = await operation.fees.connection.simulateTransaction(
-    operation.transaction,
-    {
-      commitment: "confirmed",
-      sigVerify: true,
-      replaceRecentBlockhash: false,
-    },
-  );
-  return response.value;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const response = await operation.fees.connection.simulateTransaction(
+        operation.transaction,
+        {
+          commitment: "confirmed",
+          minContextSlot: operation.blockhashContextSlot,
+          sigVerify: true,
+          replaceRecentBlockhash: false,
+        },
+      );
+      if (response.value.err !== "BlockhashNotFound" || attempt === 3) {
+        return response.value;
+      }
+    } catch (error: unknown) {
+      // web3.js wraps simulation RPC errors in Error and discards their code.
+      if (
+        !(error instanceof Error) ||
+        !error.message.includes("Minimum context slot has not been reached") ||
+        attempt === 3
+      ) {
+        throw error;
+      }
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    const blockHeight = await operation.fees.connection.getBlockHeight(
+      "confirmed",
+    );
+    if (blockHeight > operation.lastValidBlockHeight) {
+      throw new Error(
+        "Fee claim blockhash expired before simulation; rerun claim-fees",
+      );
+    }
+  }
 }
 
 async function verifyFinalizedFeeClaim(
@@ -540,6 +569,7 @@ export async function submitFeeClaimOperation(
       {
         skipPreflight: false,
         preflightCommitment: "confirmed",
+        minContextSlot: operation.blockhashContextSlot,
         maxRetries: 3,
       },
     );
