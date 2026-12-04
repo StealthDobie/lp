@@ -149,6 +149,12 @@ fees does not remove liquidity or alter the vesting schedule, and each finalized
 postcondition verifies that the position's three liquidity balances are
 unchanged.
 
+Fee claims retain the blockhash's context slot and require simulation and send
+preflight to use a node state at least that recent. Transient blockhash or
+minimum-context-slot simulation failures get up to three attempts, one second
+apart, using the same signed bytes. Retries stop if the blockhash has expired;
+other simulation errors fail immediately.
+
 If the RPC outcome is ambiguous, follow the printed signature and expiry-height
 instructions before retrying. `claim-fees` has no non-interactive confirmation
 mode.
